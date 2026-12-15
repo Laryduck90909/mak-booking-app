@@ -227,6 +227,7 @@ jobs:
           security cms -D -i "$RUNNER_TEMP/profile.mobileprovision" > "$RUNNER_TEMP/profile.plist"
           PROFILE_UUID=$(/usr/libexec/PlistBuddy -c 'Print UUID' "$RUNNER_TEMP/profile.plist")
           PROFILE_NAME=$(/usr/libexec/PlistBuddy -c 'Print Name' "$RUNNER_TEMP/profile.plist")
+          export PROFILE_NAME
           cp "$RUNNER_TEMP/profile.mobileprovision" "$HOME/Library/MobileDevice/Provisioning Profiles/$PROFILE_UUID.mobileprovision"
 
           python3 - <<'PY'
@@ -245,8 +246,6 @@ jobs:
           with Path(os.environ['RUNNER_TEMP'], 'ExportOptions.plist').open('wb') as output:
               plistlib.dump(options, output)
           PY
-        env:
-          PROFILE_NAME: ${{ env.PROFILE_NAME }}
 
       - run: flutter pub get
 
