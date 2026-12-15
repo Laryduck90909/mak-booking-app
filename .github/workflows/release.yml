@@ -213,7 +213,10 @@ jobs:
         run: |
           if (-not (Test-Path pubspec.yaml)) { throw "pubspec.yaml not found in repo root" }
           if (-not (Test-Path windows)) {
-            flutter create --platforms=windows --project-name mak_booking --org ma.mak .
+            flutter create --platforms=android,windows --project-name mak_booking --org ma.mak .
+          }
+          elseif (-not (Test-Path android)) {
+            flutter create --platforms=android --project-name mak_booking --org ma.mak .
           }
 
       - run: flutter pub get
@@ -316,6 +319,9 @@ jobs:
           if [ ! -d ios ]; then
             flutter create --platforms=ios --project-name mak_booking --org ma.mak .
           fi
+          if [ ! -d android ]; then
+            flutter create --platforms=android --project-name mak_booking --org ma.mak .
+          fi
 
       - name: Verify iOS signing configuration
         env:
@@ -397,6 +403,13 @@ jobs:
         with:
           channel: stable
           cache: true
+
+      - name: Prepare icon platform files
+        run: |
+          test -f pubspec.yaml || { echo "pubspec.yaml not found"; exit 1; }
+          if [ ! -d android ]; then
+            flutter create --platforms=android --project-name mak_booking --org ma.mak .
+          fi
 
       - run: flutter pub get
 
