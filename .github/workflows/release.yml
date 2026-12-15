@@ -14,6 +14,7 @@ env:
   SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
 
 jobs:
+  # ======================= ANDROID (APK) =======================
   android:
     runs-on: ubuntu-latest
     steps:
@@ -43,14 +44,12 @@ jobs:
             sed -i 's#<application#<uses-permission android:name="android.permission.INTERNET"/>\n    <application#' "$M"
           sed -i 's#android:label="[^"]*"#android:label="M.A.K Booking"#' "$M"
 
-          # compileSdk للتطبيق الرئيسي
           for F in android/app/build.gradle.kts android/app/build.gradle; do
             if [ -f "$F" ]; then
               sed -i -E 's/compileSdk(Version)? *=? *flutter\.compileSdkVersion/compileSdk = 37/' "$F"
             fi
           done
 
-          # Gradle init script: يُحمَّل تلقائياً ويفرض compileSdk على كل مشاريع Android (بما فيها file_picker)
           mkdir -p "$HOME/.gradle"
           cat > "$HOME/.gradle/init.gradle" <<'EOF'
           allprojects {
@@ -61,11 +60,6 @@ jobs:
               }
           }
           EOF
-
-          echo "--- init.gradle ---"
-          cat "$HOME/.gradle/init.gradle"
-          echo "--- compileSdk in app ---"
-          grep -rn "compileSdk" android/app --include=*.kts --include=*.gradle || true
 
       - run: flutter pub get
 
@@ -80,8 +74,156 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: android-apk
-          path: dist/*
+          path: dist/*.apk
 
+  # ======================= WINDOWS (EXE INSTALLER) =======================
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Prepare Windows platform
+        shell: pwsh
+        run: |
+          if (-not (Test-Path pubspec.yaml)) { throw "pubspec.yaml not found in repo root" }
+          if (-not (Test-Path windows)) {
+            flutter create --platforms=windows --project-name mak_booking --org ma.mak .
+          }
+
+      - run: flutter pub get
+
+      - name: Build Windows and create EXE installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          flutter build windows --release `
+            --dart-define="SUPABASE_URL=$env:SUPABASE_URL" `
+            --dart-define="SUPABASE_ANON_KEY=$env:SUPABASE_ANON_KEY"
+
+          $release = "build\windows\x64\runner\Release"
+          $exe = Get-ChildItem $release -Filter *.exe | Select-Object -First 1
+          if (-not $exe) { throw "No .exe found in $release" }
+
+          choco install innosetup -y --no-progress
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+
+          $iss = @"
+          [Setup]
+          AppName=M.A.K Booking
+          AppVersion=1.0.0
+          AppPublisher=M.A.K Company
+          DefaultDirName={autopf}\M.A.K Booking
+          DefaultGroupName=M.A.K Booking
+          OutputDir=dist
+          OutputBaseFilename=MAK-Booking-windows-setup
+          Compression=lzma2
+          SolidCompression=yes
+          PrivilegesRequired=lowest
+          ArchitecturesInstallIn64BitMode=x64compatible
+
+          [Files]
+          Source: "$release\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion
+
+          [Icons]
+          Name: "{group}\M.A.K Booking"; Filename: "{app}\$($exe.Name)"
+          Name: "{autodesktop}\M.A.K Booking"; Filename: "{app}\$($exe.Name)"
+          "@
+          Set-Content -Path installer.iss -Value $iss -Encoding UTF8
+
+          New-Item -ItemType Directory -Force dist | Out-Null
+          & $iscc installer.iss
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed" }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-exe
+          path: dist/*.exe
+
+  # ======================= iOS (IPA) =======================
+  ios:
+    runs-on: macos-latest
+    env:
+      IOS_BUNDLE_ID: ${{ secrets.IOS_BUNDLE_ID || 'ma.mak.mak_booking' }}
+      IOS_TEAM_ID: ${{ secrets.IOS_TEAM_ID }}
+      IOS_PROFILE_NAME: ${{ secrets.IOS_PROFILE_NAME }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Prepare iOS platform
+        shell: bash
+        run: |
+          test -f pubspec.yaml || { echo "pubspec.yaml not found"; exit 1; }
+          if [ ! -d ios ]; then
+            flutter create --platforms=ios --project-name mak_booking --org ma.mak .
+          fi
+
+      - name: Install signing certificate and profile
+        env:
+          IOS_P12_BASE64: ${{ secrets.IOS_P12_BASE64 }}
+          IOS_P12_PASSWORD: ${{ secrets.IOS_P12_PASSWORD }}
+          IOS_PROVISION_BASE64: ${{ secrets.IOS_PROVISION_BASE64 }}
+          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+        run: |
+          echo "$IOS_P12_BASE64" | base64 --decode > cert.p12
+          security create-keychain -p "$KEYCHAIN_PASSWORD" build.keychain
+          security default-keychain -s build.keychain
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" build.keychain
+          security import cert.p12 -k build.keychain -P "$IOS_P12_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$KEYCHAIN_PASSWORD" build.keychain
+          mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
+          echo "$IOS_PROVISION_BASE64" | base64 --decode > "$HOME/Library/MobileDevice/Provisioning Profiles/app.mobileprovision"
+
+      - name: Create ExportOptions.plist
+        shell: bash
+        run: |
+          cat > ios/ExportOptions.plist <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key>
+            <string>app-store</string>
+            <key>teamID</key>
+            <string>${IOS_TEAM_ID}</string>
+            <key>signingStyle</key>
+            <string>manual</string>
+            <key>provisioningProfiles</key>
+            <dict>
+              <key>${IOS_BUNDLE_ID}</key>
+              <string>${IOS_PROFILE_NAME}</string>
+            </dict>
+          </dict>
+          </plist>
+          EOF
+
+      - run: flutter pub get
+
+      - name: Build IPA
+        run: |
+          flutter build ipa --release \
+            --export-options-plist=ios/ExportOptions.plist \
+            --dart-define="SUPABASE_URL=$SUPABASE_URL" \
+            --dart-define="SUPABASE_ANON_KEY=$SUPABASE_ANON_KEY"
+          mkdir -p dist
+          cp build/ios/ipa/*.ipa dist/MAK-Booking-ios.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ios-ipa
+          path: dist/*.ipa
+
+  # ======================= WEB =======================
   web:
     runs-on: ubuntu-latest
     steps:
@@ -94,7 +236,7 @@ jobs:
 
       - name: Prepare web platform
         run: |
-          test -f pubspec.yaml || { echo "pubspec.yaml not found in repo root"; exit 1; }
+          test -f pubspec.yaml || { echo "pubspec.yaml not found"; exit 1; }
           if [ ! -d web ]; then
             flutter create --platforms=web --project-name mak_booking --org ma.mak .
           fi
@@ -112,48 +254,12 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: web
-          path: dist/*
+          path: dist/*.zip
 
-  windows:
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: subosito/flutter-action@v2
-        with:
-          channel: stable
-          cache: true
-
-      - name: Prepare Windows platform
-        shell: bash
-        run: |
-          test -f pubspec.yaml || { echo "pubspec.yaml not found in repo root"; exit 1; }
-          if [ ! -d windows ]; then
-            flutter create --platforms=windows --project-name mak_booking --org ma.mak .
-          fi
-
-      - run: flutter pub get
-
-      - name: Build Windows
-        run: |
-          flutter build windows --release `
-            --dart-define="SUPABASE_URL=$env:SUPABASE_URL" `
-            --dart-define="SUPABASE_ANON_KEY=$env:SUPABASE_ANON_KEY"
-
-      - name: Create portable ZIP
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force dist | Out-Null
-          Compress-Archive -Path build\windows\x64\runner\Release\* -DestinationPath dist\MAK-Booking-windows-portable.zip
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: windows
-          path: dist/*
-
+  # ======================= PUBLISH =======================
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [android, web, windows]
+    needs: [android, windows, ios, web]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
