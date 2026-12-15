@@ -12,6 +12,9 @@ class AppConfig {
   /// بدون مفاتيح Supabase يعمل التطبيق تلقائياً بالوضع التجريبي.
   static bool get demoOnly => demoFlag || !hasBackend;
 
+  static bool get missingReleaseBackend =>
+      supabaseUrl.isEmpty || supabaseAnonKey.isEmpty;
+
   // ---- الألوان في معالج التصميم ----
   static const minColors = 3; // الحد الأدنى المطلوب من العميل
   static const maxColors = 5; // الحد الأقصى

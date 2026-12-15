@@ -14,9 +14,22 @@ env:
   SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
 
 jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify release backend configuration
+        env:
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          test -n "$SUPABASE_ANON_KEY" || {
+            echo "::error::Missing SUPABASE_ANON_KEY repository secret"
+            exit 1
+          }
+
   # ======================= ANDROID (APK) =======================
   android:
     runs-on: ubuntu-latest
+    needs: validate
     steps:
       - uses: actions/checkout@v4
 
@@ -82,7 +95,15 @@ jobs:
       - name: Decode keystore
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-        run: echo "$KEYSTORE_B64" | base64 --decode > android/app/upload-keystore.jks
+          STORE_PASS: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          test -n "$KEYSTORE_B64" || { echo "::error::Missing ANDROID_KEYSTORE_BASE64"; exit 1; }
+          test -n "$STORE_PASS" || { echo "::error::Missing ANDROID_STORE_PASSWORD"; exit 1; }
+          test -n "$KEY_PASS" || { echo "::error::Missing ANDROID_KEY_PASSWORD"; exit 1; }
+          test -n "$KEY_ALIAS" || { echo "::error::Missing ANDROID_KEY_ALIAS"; exit 1; }
+          echo "$KEYSTORE_B64" | base64 --decode > android/app/upload-keystore.jks
 
       - name: Create key.properties
         env:
@@ -178,6 +199,7 @@ jobs:
   # ======================= WINDOWS (EXE INSTALLER) =======================
   windows:
     runs-on: windows-latest
+    needs: validate
     steps:
       - uses: actions/checkout@v4
 
@@ -274,6 +296,7 @@ jobs:
   # ======================= iOS (IPA) =======================
   ios:
     runs-on: macos-latest
+    needs: validate
     env:
       IOS_BUNDLE_ID: ${{ secrets.IOS_BUNDLE_ID || 'ma.mak.mak_booking' }}
       IOS_TEAM_ID: ${{ secrets.IOS_TEAM_ID }}
@@ -293,6 +316,20 @@ jobs:
           if [ ! -d ios ]; then
             flutter create --platforms=ios --project-name mak_booking --org ma.mak .
           fi
+
+      - name: Verify iOS signing configuration
+        env:
+          IOS_TEAM_ID: ${{ secrets.IOS_TEAM_ID }}
+          IOS_PROFILE_NAME: ${{ secrets.IOS_PROFILE_NAME }}
+          IOS_P12_BASE64: ${{ secrets.IOS_P12_BASE64 }}
+          IOS_P12_PASSWORD: ${{ secrets.IOS_P12_PASSWORD }}
+          IOS_PROVISION_BASE64: ${{ secrets.IOS_PROVISION_BASE64 }}
+        run: |
+          test -n "$IOS_TEAM_ID" || { echo "::error::Missing IOS_TEAM_ID"; exit 1; }
+          test -n "$IOS_PROFILE_NAME" || { echo "::error::Missing IOS_PROFILE_NAME"; exit 1; }
+          test -n "$IOS_P12_BASE64" || { echo "::error::Missing IOS_P12_BASE64"; exit 1; }
+          test -n "$IOS_P12_PASSWORD" || { echo "::error::Missing IOS_P12_PASSWORD"; exit 1; }
+          test -n "$IOS_PROVISION_BASE64" || { echo "::error::Missing IOS_PROVISION_BASE64"; exit 1; }
 
       - name: Import code signing certificate
         uses: apple-actions/import-codesign-certs@v3
@@ -348,3 +385,36 @@ jobs:
         with:
           name: ios-ipa
           path: dist/*.ipa
+
+  # ======================= WEB / PWA =======================
+  web:
+    runs-on: ubuntu-latest
+    needs: validate
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - run: flutter pub get
+
+      - name: Generate app icons and favicon
+        run: dart run flutter_launcher_icons
+
+      - name: Build release PWA
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL || 'https://efibuqhuyxilvxpylhvr.supabase.co' }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          flutter build web --release \
+            --dart-define="SUPABASE_URL=$SUPABASE_URL" \
+            --dart-define="SUPABASE_ANON_KEY=$SUPABASE_ANON_KEY"
+          mkdir -p dist
+          tar -czf dist/MAK-Booking-web.tar.gz -C build/web .
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-pwa
+          path: dist/*.tar.gz
