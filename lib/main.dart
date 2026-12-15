@@ -22,7 +22,7 @@ Future<void> main() async {
     try {
       await Supabase.initialize(url: AppConfig.supabaseUrl, anonKey: AppConfig.supabaseAnonKey);
       repo = SupabaseRepo();
-    } catch (error) {
+    } catch (_) {
       if (kReleaseMode) rethrow;
       repo = DemoRepo();
     }
