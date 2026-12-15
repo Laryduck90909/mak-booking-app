@@ -30,6 +30,13 @@ jobs:
           channel: stable
           cache: true
 
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
+
       - name: Prepare Android platform
         shell: bash
         run: |
@@ -61,16 +68,105 @@ jobs:
           }
           EOF
 
+      - name: Pin stable Kotlin version
+        shell: bash
+        run: |
+          F=android/settings.gradle.kts
+          if [ -f "$F" ]; then
+            sed -i -E 's/(kotlin\(.*\) version ")[0-9.]+(")/\12.1.0\2/' "$F"
+            sed -i -E 's/(id\("org\.jetbrains\.kotlin\.android"\) version ")[0-9.]+(")/\12.1.0\2/' "$F"
+            echo "--- Kotlin version after patch ---"
+            grep -i kotlin "$F" || true
+          fi
+
+      - name: Decode keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: echo "$KEYSTORE_B64" | base64 --decode > android/app/upload-keystore.jks
+
+      - name: Create key.properties
+        env:
+          STORE_PASS: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          cat > android/key.properties <<EOF
+          storePassword=$STORE_PASS
+          keyPassword=$KEY_PASS
+          keyAlias=$KEY_ALIAS
+          storeFile=upload-keystore.jks
+          EOF
+
+      - name: Configure release signing
+        run: |
+          python3 - <<'PY'
+          import os, re
+          kts = "android/app/build.gradle.kts"
+          groovy = "android/app/build.gradle"
+
+          if os.path.exists(kts):
+              path = kts
+              text = open(path).read()
+              block = '''    signingConfigs {
+                  create("release") {
+                      val props = java.util.Properties()
+                      props.load(rootProject.file("key.properties").inputStream())
+                      keyAlias = props["keyAlias"] as String
+                      keyPassword = props["keyPassword"] as String
+                      storeFile = file(props["storeFile"] as String)
+                      storePassword = props["storePassword"] as String
+                  }
+              }
+          '''
+              if "signingConfigs" not in text:
+                  text = text.replace("    buildTypes {", block + "    buildTypes {", 1)
+              text = re.sub(r'signingConfig\s*=\s*signingConfigs\.getByName\("debug"\)',
+                            'signingConfig = signingConfigs.getByName("release")', text)
+          elif os.path.exists(groovy):
+              path = groovy
+              text = open(path).read()
+              block = '''    signingConfigs {
+              release {
+                  def props = new Properties()
+                  props.load(rootProject.file('key.properties').newDataInputStream())
+                  keyAlias props['keyAlias']
+                  keyPassword props['keyPassword']
+                  storeFile file(props['storeFile'])
+                  storePassword props['storePassword']
+              }
+          }
+          '''
+              if "signingConfigs" not in text:
+                  text = text.replace("    buildTypes {", block + "    buildTypes {", 1)
+              text = re.sub(r'signingConfig\s+signingConfigs\.debug',
+                            'signingConfig signingConfigs.release', text)
+          else:
+              raise SystemExit("No Android gradle file found")
+
+          open(path, "w").write(text)
+          print("Patched", path)
+          PY
+
       - run: flutter pub get
 
       - name: Generate app icons from logo
         run: dart run flutter_launcher_icons
 
-      - name: Build APK
+      - name: Build signed release APK
         run: |
-          flutter build apk --release \
-            --dart-define="SUPABASE_URL=$SUPABASE_URL" \
-            --dart-define="SUPABASE_ANON_KEY=$SUPABASE_ANON_KEY"
+          set +e
+          CODE=1
+          for i in 1 2 3 4; do
+            flutter build apk --release \
+              --dart-define="SUPABASE_URL=$SUPABASE_URL" \
+              --dart-define="SUPABASE_ANON_KEY=$SUPABASE_ANON_KEY"
+            CODE=$?
+            [ $CODE -eq 0 ] && break
+            echo "فشلت المحاولة $i، إعادة المحاولة بعد 45 ثانية..."
+            sleep 45
+          done
+          set -e
+          [ $CODE -eq 0 ] || exit 1
           mkdir -p dist
           cp build/app/outputs/flutter-apk/app-release.apk dist/MAK-Booking-android.apk
 
@@ -103,7 +199,7 @@ jobs:
       - name: Generate app icons from logo
         run: dart run flutter_launcher_icons
 
-      - name: Build Windows and create EXE installer
+      - name: Build Windows, sign and create EXE installer
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -115,6 +211,24 @@ jobs:
           $release = "build\windows\x64\runner\Release"
           $exe = Get-ChildItem $release -Filter *.exe | Select-Object -First 1
           if (-not $exe) { throw "No .exe found in $release" }
+
+          # ---- إنشاء شهادة ناشر موقَّعة ذاتياً باسم M.A.K Company ----
+          # تنبيه: شهادة ذاتية التوقيع، تُظهر اسم الناشر لكنها لا تُسقط إنذار SmartScreen
+          $cert = New-SelfSignedCertificate `
+            -Type CodeSigningCert `
+            -Subject "CN=M.A.K Company, O=M.A.K Company, C=MA" `
+            -KeyUsage DigitalSignature `
+            -FriendlyName "M.A.K Company Code Signing" `
+            -CertStoreLocation "Cert:\CurrentUser\My" `
+            -NotAfter (Get-Date).AddYears(5)
+
+          $pwd = ConvertTo-SecureString -String "MakTempSign2026!" -Force -AsPlainText
+          Export-PfxCertificate -Cert $cert -FilePath "makcert.pfx" -Password $pwd | Out-Null
+
+          & "${env:ProgramFiles(x86)}\Windows Kits\10\bin\x64\signtool.exe" sign `
+            /fd SHA256 /f "makcert.pfx" /p "MakTempSign2026!" `
+            /d "M.A.K Booking" /tr http://timestamp.digicert.com /td SHA256 `
+            "$release\$($exe.Name)"
 
           choco install innosetup -y --no-progress
           $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
@@ -145,6 +259,12 @@ jobs:
           New-Item -ItemType Directory -Force dist | Out-Null
           & $iscc installer.iss
           if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed" }
+
+          # توقيع المُثبِّت النهائي أيضاً
+          & "${env:ProgramFiles(x86)}\Windows Kits\10\bin\x64\signtool.exe" sign `
+            /fd SHA256 /f "makcert.pfx" /p "MakTempSign2026!" `
+            /d "M.A.K Booking Setup" /tr http://timestamp.digicert.com /td SHA256 `
+            "dist\MAK-Booking-windows-setup.exe"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -182,119 +302,4 @@ jobs:
           KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
         run: |
           set -e
-          if [ -z "$IOS_P12_BASE64" ] || [ -z "$IOS_P12_PASSWORD" ] || [ -z "$IOS_PROVISION_BASE64" ] || [ -z "$KEYCHAIN_PASSWORD" ]; then
-            echo "::error::أحد أسرار iOS فارغ"
-            exit 1
-          fi
-
-          echo "$IOS_P12_BASE64" | tr -d '\r\n ' | base64 --decode > cert.p12
-
-          if ! openssl pkcs12 -in cert.p12 -passin env:IOS_P12_PASSWORD -noout -legacy 2>/dev/null \
-             && ! openssl pkcs12 -in cert.p12 -passin env:IOS_P12_PASSWORD -noout 2>/dev/null; then
-            echo "::error::ملف p12 غير صالح أو كلمة المرور خاطئة"
-            exit 1
-          fi
-
-          security create-keychain -p "$KEYCHAIN_PASSWORD" build.keychain
-          security default-keychain -s build.keychain
-          security unlock-keychain -p "$KEYCHAIN_PASSWORD" build.keychain
-          security set-keychain-settings -t 3600 -u build.keychain
-          security import cert.p12 -k build.keychain -P "$IOS_P12_PASSWORD" -T /usr/bin/codesign -T /usr/bin/security
-          security set-key-partition-list -S apple-tool:,apple: -s -k "$KEYCHAIN_PASSWORD" build.keychain
-
-          mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
-          echo "$IOS_PROVISION_BASE64" | tr -d '\r\n ' | base64 --decode > "$HOME/Library/MobileDevice/Provisioning Profiles/app.mobileprovision"
-
-      - name: Create ExportOptions.plist
-        shell: bash
-        run: |
-          cat > ios/ExportOptions.plist <<EOF
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0">
-          <dict>
-            <key>method</key>
-            <string>app-store</string>
-            <key>teamID</key>
-            <string>${IOS_TEAM_ID}</string>
-            <key>signingStyle</key>
-            <string>manual</string>
-            <key>provisioningProfiles</key>
-            <dict>
-              <key>${IOS_BUNDLE_ID}</key>
-              <string>${IOS_PROFILE_NAME}</string>
-            </dict>
-          </dict>
-          </plist>
-          EOF
-
-      - run: flutter pub get
-
-      - name: Generate app icons from logo
-        run: dart run flutter_launcher_icons
-
-      - name: Build IPA
-        run: |
-          flutter build ipa --release \
-            --export-options-plist=ios/ExportOptions.plist \
-            --dart-define="SUPABASE_URL=$SUPABASE_URL" \
-            --dart-define="SUPABASE_ANON_KEY=$SUPABASE_ANON_KEY"
-          mkdir -p dist
-          cp build/ios/ipa/*.ipa dist/MAK-Booking-ios.ipa
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ios-ipa
-          path: dist/*.ipa
-
-  # ======================= WEB =======================
-  web:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: subosito/flutter-action@v2
-        with:
-          channel: stable
-          cache: true
-
-      - name: Prepare web platform
-        run: |
-          test -f pubspec.yaml || { echo "pubspec.yaml not found"; exit 1; }
-          if [ ! -d web ]; then
-            flutter create --platforms=web --project-name mak_booking --org ma.mak .
-          fi
-
-      - run: flutter pub get
-
-      - name: Generate app icons from logo
-        run: dart run flutter_launcher_icons
-
-      - name: Build web
-        run: |
-          flutter build web --release \
-            --dart-define="SUPABASE_URL=$SUPABASE_URL" \
-            --dart-define="SUPABASE_ANON_KEY=$SUPABASE_ANON_KEY"
-          mkdir -p dist
-          (cd build/web && zip -r ../../dist/MAK-Booking-web.zip .)
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: web
-          path: dist/*.zip
-
-  # ======================= PUBLISH =======================
-  release:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: [android, windows, ios, web]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          path: out
-          merge-multiple: true
-
-      - uses: softprops/action-gh-release@v2
-        with:
-          files: out/*
-          generate_release_notes: true
+          if [ -z "$IOS_P12_BASE64" ] || [ -z "$IOS_P12_PASSWORD" ] || [ -z
