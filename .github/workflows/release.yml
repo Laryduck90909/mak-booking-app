@@ -128,9 +128,11 @@ jobs:
           if os.path.exists(kts):
               path = kts
               text = open(path).read()
+              if not re.search(r'^import\s+java\.util\.Properties\s*$', text, re.MULTILINE):
+                  text = "import java.util.Properties\n" + text
               block = '''    signingConfigs {
                   create("release") {
-                      val props = java.util.Properties()
+                      val props = Properties()
                       props.load(rootProject.file("key.properties").inputStream())
                       keyAlias = props["keyAlias"] as String
                       keyPassword = props["keyPassword"] as String
