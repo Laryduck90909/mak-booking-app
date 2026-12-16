@@ -22,7 +22,8 @@ class NewRequestPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = P(context);
-    Widget card(String section, IconData icon, String title, String sub, Color color) {
+    // <<< تعديل: الوسيط الثاني أصبح مسار صورة (String) بدل IconData
+    Widget card(String section, String imagePath, String title, String sub, Color color) {
       return InkWell(
         borderRadius: BorderRadius.circular(14),
         onTap: () => Navigator.of(context).pushReplacement(MaterialPageRoute<void>(builder: (_) => WizardPage(section: section))),
@@ -33,7 +34,15 @@ class NewRequestPage extends StatelessWidget {
             Container(
               width: 52, height: 52,
               decoration: BoxDecoration(color: color.fade(0.15), borderRadius: BorderRadius.circular(12)),
-              child: Icon(icon, color: color, size: 28),
+              // <<< تعديل: عرض الصورة الحقيقية بدل Icon، مع رجوع احتياطي عند فشل التحميل
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(12),
+                child: Image.asset(
+                  imagePath,
+                  width: 52, height: 52, fit: BoxFit.cover,
+                  errorBuilder: (c, e, s) => Icon(Icons.image_not_supported, color: color, size: 28),
+                ),
+              ),
             ),
             const SizedBox(width: 14),
             Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -56,11 +65,12 @@ class NewRequestPage extends StatelessWidget {
           child: ListView(padding: const EdgeInsets.all(16), children: [
             Text(t('ماذا تريد أن تطلب؟', 'What would you like to order?'), style: ts(p, size: 20, w: FontWeight.w800, color: p.fg)),
             const SizedBox(height: 14),
-            card('design', Icons.brush, 'MAK DESIGN', t('شعارات، مطبوعات، تغليف، ملابس، هوية بصرية', 'Logos, print, packaging, apparel, brand identity'), p.gold),
+            // <<< تعديل: مسار الصورة بدل Icons.brush/code/edit_note
+            card('design', 'assets/logos/mak_design.png', 'MAK DESIGN', t('شعارات، مطبوعات، تغليف، ملابس، هوية بصرية', 'Logos, print, packaging, apparel, brand identity'), p.gold),
             const SizedBox(height: 12),
-            card('web', Icons.code, 'MAK WEBS', t('مواقع، متاجر، تطبيقات، أنظمة إدارة', 'Websites, stores, apps, management systems'), p.blue),
+            card('web', 'assets/logos/mak_webs.png', 'MAK WEBS', t('مواقع، متاجر، تطبيقات، أنظمة إدارة', 'Websites, stores, apps, management systems'), p.blue),
             const SizedBox(height: 12),
-            card('writing', Icons.edit_note, 'MAK WRITINGS', t('نصوص إعلانية، مقالات، ترجمة، تدقيق', 'Copywriting, articles, translation, proofreading'), p.violet),
+            card('writing', 'assets/logos/mak_writers.png', 'MAK WRITINGS', t('نصوص إعلانية، مقالات، ترجمة، تدقيق', 'Copywriting, articles, translation, proofreading'), p.violet),
           ]),
         ),
       ),
