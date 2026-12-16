@@ -250,10 +250,19 @@ jobs:
           $pwd = ConvertTo-SecureString -String "MakTempSign2026!" -Force -AsPlainText
           Export-PfxCertificate -Cert $cert -FilePath "makcert.pfx" -Password $pwd | Out-Null
 
-          & "${env:ProgramFiles(x86)}\Windows Kits\10\bin\x64\signtool.exe" sign `
-            /fd SHA256 /f "makcert.pfx" /p "MakTempSign2026!" `
-            /d "M.A.K Booking" /tr http://timestamp.digicert.com /td SHA256 `
-            "$release\$($exe.Name)"
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Filter signtool.exe -Recurse -ErrorAction SilentlyContinue |
+            Sort-Object FullName -Descending |
+            Select-Object -First 1 -ExpandProperty FullName
+
+          if ($signtool) {
+            & $signtool sign `
+              /fd SHA256 /f "makcert.pfx" /p "MakTempSign2026!" `
+              /d "M.A.K Booking" /tr http://timestamp.digicert.com /td SHA256 `
+              "$release\$($exe.Name)"
+          }
+          else {
+            Write-Warning "Windows SDK signtool.exe was not found; the EXE remains self-contained but is unsigned."
+          }
 
           choco install innosetup -y --no-progress
           $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
@@ -286,10 +295,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed" }
 
           # توقيع المُثبِّت النهائي أيضاً
-          & "${env:ProgramFiles(x86)}\Windows Kits\10\bin\x64\signtool.exe" sign `
-            /fd SHA256 /f "makcert.pfx" /p "MakTempSign2026!" `
-            /d "M.A.K Booking Setup" /tr http://timestamp.digicert.com /td SHA256 `
-            "dist\MAK-Booking-windows-setup.exe"
+          if ($signtool) {
+            & $signtool sign `
+              /fd SHA256 /f "makcert.pfx" /p "MakTempSign2026!" `
+              /d "M.A.K Booking Setup" /tr http://timestamp.digicert.com /td SHA256 `
+              "dist\MAK-Booking-windows-setup.exe"
+          }
 
       - uses: actions/upload-artifact@v4
         with:
