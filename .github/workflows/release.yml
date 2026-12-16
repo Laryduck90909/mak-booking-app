@@ -128,9 +128,11 @@ jobs:
           if os.path.exists(kts):
               path = kts
               text = open(path).read()
+              if not re.search(r'^import\s+java\.util\.Properties\s*$', text, re.MULTILINE):
+                  text = "import java.util.Properties\n" + text
               block = '''    signingConfigs {
                   create("release") {
-                      val props = java.util.Properties()
+                      val props = Properties()
                       props.load(rootProject.file("key.properties").inputStream())
                       keyAlias = props["keyAlias"] as String
                       keyPassword = props["keyPassword"] as String
@@ -139,10 +141,20 @@ jobs:
                   }
               }
           '''
-              if "signingConfigs" not in text:
-                  text = text.replace("    buildTypes {", block + "    buildTypes {", 1)
+              if not re.search(r'create\s*\(\s*"release"\s*\)', text):
+                  match = re.search(r'^(\s*)buildTypes\s*\{', text, re.MULTILINE)
+                  if not match:
+                      raise SystemExit("No buildTypes block found in " + path)
+                  indent = match.group(1)
+                  block = block.replace("    ", indent, 1)
+                  block = block.replace("\n    ", "\n" + indent)
+                  text = text[:match.start()] + block + text[match.start():]
               text = re.sub(r'signingConfig\s*=\s*signingConfigs\.getByName\("debug"\)',
                             'signingConfig = signingConfigs.getByName("release")', text)
+              if 'create("release")' not in text:
+                  raise SystemExit("Failed to configure release signing in " + path)
+              if 'signingConfig = signingConfigs.getByName("release")' not in text:
+                  raise SystemExit("Failed to assign release signing config in " + path)
           elif os.path.exists(groovy):
               path = groovy
               text = open(path).read()
@@ -157,10 +169,30 @@ jobs:
               }
           }
           '''
-              if "signingConfigs" not in text:
-                  text = text.replace("    buildTypes {", block + "    buildTypes {", 1)
+              signing_config = re.search(
+                  r'signingConfigs\s*\{(?P<body>.*?)\n\s*\}',
+                  text,
+                  re.DOTALL,
+              )
+              if not signing_config or not re.search(r'\brelease\s*\{', signing_config.group("body")):
+                  match = re.search(r'^(\s*)buildTypes\s*\{', text, re.MULTILINE)
+                  if not match:
+                      raise SystemExit("No buildTypes block found in " + path)
+                  indent = match.group(1)
+                  block = block.replace("    ", indent, 1)
+                  block = block.replace("\n    ", "\n" + indent)
+                  text = text[:match.start()] + block + text[match.start():]
               text = re.sub(r'signingConfig\s+signingConfigs\.debug',
                             'signingConfig signingConfigs.release', text)
+              signing_config = re.search(
+                  r'signingConfigs\s*\{(?P<body>.*?)\n\s*\}',
+                  text,
+                  re.DOTALL,
+              )
+              if not signing_config or not re.search(r'\brelease\s*\{', signing_config.group("body")):
+                  raise SystemExit("Failed to configure release signing in " + path)
+              if 'signingConfig signingConfigs.release' not in text:
+                  raise SystemExit("Failed to assign release signing config in " + path)
           else:
               raise SystemExit("No Android gradle file found")
 
