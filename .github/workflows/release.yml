@@ -138,11 +138,7 @@ jobs:
                       )
                       text = text[:m.start()] + block + text[m.start():]
 
-              text = re.sub(
-                  r'signingConfig\s*=\s*signingConfigs\.[A-Za-z0-9_().]+(?:\("[^"]*"\))?',
-                  'signingConfig = signingConfigs.getByName("release")',
-                  text,
-              )
+              signingConfig = signingConfigs.getByName("release")
 
               open(kts, "w", encoding="utf-8").write(text)
               assert 'create("release")' in text
