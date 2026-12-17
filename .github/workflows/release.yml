@@ -81,17 +81,6 @@ jobs:
           }
           EOF
 
-      - name: Pin stable Kotlin version
-        shell: bash
-        run: |
-          F=android/settings.gradle.kts
-          if [ -f "$F" ]; then
-            sed -i -E 's/(kotlin\(.*\) version ")[0-9.]+(")/\12.1.0\2/' "$F"
-            sed -i -E 's/(id\("org\.jetbrains\.kotlin\.android"\) version ")[0-9.]+(")/\12.1.0\2/' "$F"
-            echo "--- Kotlin version after patch ---"
-            grep -i kotlin "$F" || true
-          fi
-
       - name: Decode keystore
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -122,51 +111,82 @@ jobs:
         run: |
           python3 - <<'PY'
           import os, re
+
           kts = "android/app/build.gradle.kts"
           groovy = "android/app/build.gradle"
 
+          def patch_kts(text):
+              if "signingConfigs" not in text:
+                  m = re.search(r'^([ \t]*)buildTypes\s*\{', text, re.MULTILINE)
+                  if not m:
+                      raise SystemExit("لم يُعثر على كتلة buildTypes في build.gradle.kts")
+                  indent = m.group(1)
+                  block = (
+                      f'{indent}signingConfigs {{\n'
+                      f'{indent}    create("release") {{\n'
+                      f'{indent}        val props = java.util.Properties()\n'
+                      f'{indent}        props.load(rootProject.file("key.properties").inputStream())\n'
+                      f'{indent}        keyAlias = props["keyAlias"] as String\n'
+                      f'{indent}        keyPassword = props["keyPassword"] as String\n'
+                      f'{indent}        storeFile = file(props["storeFile"] as String)\n'
+                      f'{indent}        storePassword = props["storePassword"] as String\n'
+                      f'{indent}    }}\n'
+                      f'{indent}}}\n'
+                  )
+                  text = text[:m.start()] + block + text[m.start():]
+              text = re.sub(
+                  r'signingConfig\s*=\s*signingConfigs\.getByName\("[^"]*"\)',
+                  'signingConfig = signingConfigs.getByName("release")',
+                  text,
+              )
+              return text
+
+          def patch_groovy(text):
+              if "signingConfigs" not in text:
+                  m = re.search(r'^([ \t]*)buildTypes\s*\{', text, re.MULTILINE)
+                  if not m:
+                      raise SystemExit("لم يُعثر على كتلة buildTypes في build.gradle")
+                  indent = m.group(1)
+                  block = (
+                      f'{indent}signingConfigs {{\n'
+                      f'{indent}    release {{\n'
+                      f'{indent}        def props = new Properties()\n'
+                      f'{indent}        props.load(rootProject.file(\'key.properties\').newDataInputStream())\n'
+                      f'{indent}        keyAlias props[\'keyAlias\']\n'
+                      f'{indent}        keyPassword props[\'keyPassword\']\n'
+                      f'{indent}        storeFile file(props[\'storeFile\'])\n'
+                      f'{indent}        storePassword props[\'storePassword\']\n'
+                      f'{indent}    }}\n'
+                      f'{indent}}}\n'
+                  )
+                  text = text[:m.start()] + block + text[m.start():]
+              text = re.sub(
+                  r'signingConfig\s+signingConfigs\.[A-Za-z]+',
+                  'signingConfig signingConfigs.release',
+                  text,
+              )
+              return text
+
           if os.path.exists(kts):
               path = kts
-              text = open(path).read()
-              block = '''    signingConfigs {
-                  create("release") {
-                      val props = java.util.Properties()
-                      props.load(rootProject.file("key.properties").inputStream())
-                      keyAlias = props["keyAlias"] as String
-                      keyPassword = props["keyPassword"] as String
-                      storeFile = file(props["storeFile"] as String)
-                      storePassword = props["storePassword"] as String
-                  }
-              }
-          '''
-              if "signingConfigs" not in text:
-                  text = text.replace("    buildTypes {", block + "    buildTypes {", 1)
-              text = re.sub(r'signingConfig\s*=\s*signingConfigs\.getByName\("debug"\)',
-                            'signingConfig = signingConfigs.getByName("release")', text)
+              text = patch_kts(open(path).read())
           elif os.path.exists(groovy):
               path = groovy
-              text = open(path).read()
-              block = '''    signingConfigs {
-              release {
-                  def props = new Properties()
-                  props.load(rootProject.file('key.properties').newDataInputStream())
-                  keyAlias props['keyAlias']
-                  keyPassword props['keyPassword']
-                  storeFile file(props['storeFile'])
-                  storePassword props['storePassword']
-              }
-          }
-          '''
-              if "signingConfigs" not in text:
-                  text = text.replace("    buildTypes {", block + "    buildTypes {", 1)
-              text = re.sub(r'signingConfig\s+signingConfigs\.debug',
-                            'signingConfig signingConfigs.release', text)
+              text = patch_groovy(open(path).read())
           else:
               raise SystemExit("No Android gradle file found")
 
           open(path, "w").write(text)
           print("Patched", path)
+
+          final = open(path).read()
+          assert 'create("release")' in final or 'release {' in final, "فشل إدراج signingConfigs فعلياً رغم عدم ظهور خطأ"
+          print("✓ تم التأكد من وجود signingConfigs.release في الملف")
           PY
+
+      - name: Show final signing block (for verification)
+        run: |
+          grep -n "signingConfigs" -A 10 android/app/build.gradle.kts 2>/dev/null || grep -n "signingConfigs" -A 10 android/app/build.gradle 2>/dev/null || true
 
       - run: flutter pub get
 
@@ -237,7 +257,6 @@ jobs:
           $exe = Get-ChildItem $release -Filter *.exe | Select-Object -First 1
           if (-not $exe) { throw "No .exe found in $release" }
 
-          # ---- إنشاء شهادة ناشر موقَّعة ذاتياً باسم M.A.K Company ----
           $cert = New-SelfSignedCertificate `
             -Type CodeSigningCert `
             -Subject "CN=M.A.K Company, O=M.A.K Company, C=MA" `
