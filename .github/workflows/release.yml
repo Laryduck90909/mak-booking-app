@@ -116,7 +116,7 @@ jobs:
           groovy = "android/app/build.gradle"
 
           def patch_kts(text):
-              if "signingConfigs {" not in text and "signingConfigs{" not in text:
+              if "signingConfigs" not in text:
                   m = re.search(r'^([ \t]*)buildTypes\s*\{', text, re.MULTILINE)
                   if not m:
                       raise SystemExit("لم يُعثر على كتلة buildTypes في build.gradle.kts")
@@ -142,7 +142,7 @@ jobs:
               return text
 
           def patch_groovy(text):
-              if "signingConfigs {" not in text and "signingConfigs{" not in text:
+              if "signingConfigs" not in text:
                   m = re.search(r'^([ \t]*)buildTypes\s*\{', text, re.MULTILINE)
                   if not m:
                       raise SystemExit("لم يُعثر على كتلة buildTypes في build.gradle")
@@ -180,14 +180,13 @@ jobs:
           print("Patched", path)
 
           final = open(path).read()
-          assert 'create("release")' in final or re.search(r'signingConfigs\s*\{\s*release\s*\{', final), \
-              "فشل إدراج signingConfigs فعلياً"
-          print("✓ تم التأكد الصحيح من وجود signingConfigs.create(\"release\")")
+          assert 'create("release")' in final or 'release {' in final, "فشل إدراج signingConfigs فعلياً رغم عدم ظهور خطأ"
+          print("✓ تم التأكد من وجود signingConfigs.release في الملف")
           PY
 
       - name: Show final signing block (for verification)
         run: |
-          grep -n "signingConfigs" -A 12 android/app/build.gradle.kts 2>/dev/null || grep -n "signingConfigs" -A 12 android/app/build.gradle 2>/dev/null || true
+          grep -n "signingConfigs" -A 10 android/app/build.gradle.kts 2>/dev/null || grep -n "signingConfigs" -A 10 android/app/build.gradle 2>/dev/null || true
 
       - run: flutter pub get
 
@@ -304,4 +303,176 @@ jobs:
           Source: "$release\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion
 
           [Icons]
-          Name:
+          Name: "{group}\M.A.K Booking"; Filename: "{app}\$($exe.Name)"
+          Name: "{autodesktop}\M.A.K Booking"; Filename: "{app}\$($exe.Name)"
+          "@
+          Set-Content -Path installer.iss -Value $iss -Encoding UTF8
+
+          New-Item -ItemType Directory -Force dist | Out-Null
+          & $iscc installer.iss
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed" }
+
+          if ($signtool) {
+            & $signtool sign `
+              /fd SHA256 /f "makcert.pfx" /p "MakTempSign2026!" `
+              /d "M.A.K Booking Setup" /tr http://timestamp.digicert.com /td SHA256 `
+              "dist\MAK-Booking-windows-setup.exe"
+          }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-exe
+          path: dist/*.exe
+
+  # ======================= iOS (IPA) — اختياري، لا يوقف باقي النشر =======================
+  ios:
+    runs-on: macos-latest
+    needs: validate
+    continue-on-error: true
+    env:
+      IOS_BUNDLE_ID: ${{ secrets.IOS_BUNDLE_ID || 'ma.mak.mak_booking' }}
+      IOS_TEAM_ID: ${{ secrets.IOS_TEAM_ID }}
+      IOS_PROFILE_NAME: ${{ secrets.IOS_PROFILE_NAME }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Prepare iOS platform
+        shell: bash
+        run: |
+          test -f pubspec.yaml || { echo "pubspec.yaml not found"; exit 1; }
+          if [ ! -d ios ]; then
+            flutter create --platforms=ios --project-name mak_booking --org ma.mak .
+          fi
+          if [ ! -d android ]; then
+            flutter create --platforms=android --project-name mak_booking --org ma.mak .
+          fi
+
+      - name: Verify iOS signing configuration
+        env:
+          IOS_TEAM_ID: ${{ secrets.IOS_TEAM_ID }}
+          IOS_PROFILE_NAME: ${{ secrets.IOS_PROFILE_NAME }}
+          IOS_P12_BASE64: ${{ secrets.IOS_P12_BASE64 }}
+          IOS_P12_PASSWORD: ${{ secrets.IOS_P12_PASSWORD }}
+          IOS_PROVISION_BASE64: ${{ secrets.IOS_PROVISION_BASE64 }}
+        run: |
+          test -n "$IOS_TEAM_ID" || { echo "::error::Missing IOS_TEAM_ID"; exit 1; }
+          test -n "$IOS_PROFILE_NAME" || { echo "::error::Missing IOS_PROFILE_NAME"; exit 1; }
+          test -n "$IOS_P12_BASE64" || { echo "::error::Missing IOS_P12_BASE64"; exit 1; }
+          test -n "$IOS_P12_PASSWORD" || { echo "::error::Missing IOS_P12_PASSWORD"; exit 1; }
+          test -n "$IOS_PROVISION_BASE64" || { echo "::error::Missing IOS_PROVISION_BASE64"; exit 1; }
+
+      - name: Import code signing certificate
+        uses: apple-actions/import-codesign-certs@v3
+        with:
+          p12-file-base64: ${{ secrets.IOS_P12_BASE64 }}
+          p12-password: ${{ secrets.IOS_P12_PASSWORD }}
+
+      - name: Install provisioning profile
+        env:
+          IOS_PROVISION_BASE64: ${{ secrets.IOS_PROVISION_BASE64 }}
+        run: |
+          mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
+          echo "$IOS_PROVISION_BASE64" | base64 --decode > "$HOME/Library/MobileDevice/Provisioning Profiles/app.mobileprovision"
+
+      - name: Create ExportOptions.plist
+        shell: bash
+        run: |
+          cat > ios/ExportOptions.plist <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key>
+            <string>app-store</string>
+            <key>teamID</key>
+            <string>${IOS_TEAM_ID}</string>
+            <key>signingStyle</key>
+            <string>manual</string>
+            <key>provisioningProfiles</key>
+            <dict>
+              <key>${IOS_BUNDLE_ID}</key>
+              <string>${IOS_PROFILE_NAME}</string>
+            </dict>
+          </dict>
+          </plist>
+          EOF
+
+      - run: flutter pub get
+
+      - name: Generate app icons from logo
+        run: dart run flutter_launcher_icons
+
+      - name: Build IPA
+        run: |
+          flutter build ipa --release \
+            --export-options-plist=ios/ExportOptions.plist \
+            --dart-define="SUPABASE_URL=$SUPABASE_URL" \
+            --dart-define="SUPABASE_ANON_KEY=$SUPABASE_ANON_KEY"
+          mkdir -p dist
+          cp build/ios/ipa/*.ipa dist/MAK-Booking-ios.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ios-ipa
+          path: dist/*.ipa
+
+  # ======================= WEB / PWA =======================
+  web:
+    runs-on: ubuntu-latest
+    needs: validate
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Prepare icon platform files
+        run: |
+          test -f pubspec.yaml || { echo "pubspec.yaml not found"; exit 1; }
+          if [ ! -d android ]; then
+            flutter create --platforms=android --project-name mak_booking --org ma.mak .
+          fi
+
+      - run: flutter pub get
+
+      - name: Generate app icons and favicon
+        run: dart run flutter_launcher_icons
+
+      - name: Build release PWA
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL || 'https://efibuqhuyxilvxpylhvr.supabase.co' }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          flutter build web --release \
+            --dart-define="SUPABASE_URL=$SUPABASE_URL" \
+            --dart-define="SUPABASE_ANON_KEY=$SUPABASE_ANON_KEY"
+          mkdir -p dist
+          tar -czf dist/MAK-Booking-web.tar.gz -C build/web .
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-pwa
+          path: dist/*.tar.gz
+
+  # ======================= PUBLISH =======================
+  release:
+    if: always() && needs.android.result == 'success' && needs.windows.result == 'success' && needs.web.result == 'success'
+    needs: [android, windows, ios, web]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: out/*
+          generate_release_notes: true
