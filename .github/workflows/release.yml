@@ -101,14 +101,14 @@ jobs:
 
           release_kts = (
               '    create("release") {\n'
-              '        val props = java.util.Properties()\n'
+              '        val props = Properties()\n'
               '        val propFile = rootProject.file("key.properties")\n'
               '        if (propFile.exists()) {\n'
-              '            props.load(propFile.inputStream())\n'
-              '            keyAlias = props["keyAlias"] as String\n'
-              '            keyPassword = props["keyPassword"] as String\n'
-              '            storeFile = file(props["storeFile"] as String)\n'
-              '            storePassword = props["storePassword"] as String\n'
+              '            propFile.inputStream().use { props.load(it) }\n'
+              '            keyAlias = props.getProperty("keyAlias")\n'
+              '            keyPassword = props.getProperty("keyPassword")\n'
+              '            storeFile = file(props.getProperty("storeFile"))\n'
+              '            storePassword = props.getProperty("storePassword")\n'
               '        }\n'
               '    }\n'
           )
@@ -130,6 +130,9 @@ jobs:
           if os.path.exists(kts_path):
               with open(kts_path, "r", encoding="utf-8") as f:
                   content = f.read()
+
+              if "import java.util.Properties" not in content:
+                  content = "import java.util.Properties\n" + content
 
               if 'create("release")' not in content:
                   if re.search(r"\bsigningConfigs\s*\{", content):
@@ -185,6 +188,7 @@ jobs:
           else:
               raise SystemExit("No Android gradle file found")
           PY
+
       - name: Get dependencies
         run: flutter pub get
 
@@ -320,7 +324,7 @@ jobs:
           name: windows-exe
           path: dist/*.exe
 
-  # ======================= iOS (UNSIGNED IPA — NO APPLE DEV ACCOUNT) =======================
+  # ======================= iOS (UNSIGNED IPA) =======================
   ios:
     name: iOS (iPhone)
     runs-on: macos-latest
@@ -358,7 +362,7 @@ jobs:
         run: |
           cd build/ios/iphoneos
           rm -rf Payload MAK-Booking-ios-unsigned.ipa
-          mkdir -p Payload
+          mkdir Payload
           cp -r Runner.app Payload/
           zip -rq MAK-Booking-ios-unsigned.ipa Payload
 
