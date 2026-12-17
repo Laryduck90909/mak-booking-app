@@ -304,15 +304,12 @@ jobs:
           name: windows-exe
           path: dist/*.exe
 
-  # ======================= iOS (IPA) — اختياري =======================
+  # ======================= iOS (UNSIGNED IPA — NO APPLE DEV ACCOUNT) =======================
   ios:
+    name: iOS (iPhone)
     runs-on: macos-latest
     needs: validate
     continue-on-error: true
-    env:
-      IOS_BUNDLE_ID: ${{ secrets.IOS_BUNDLE_ID || 'ma.mak.mak_booking' }}
-      IOS_TEAM_ID: ${{ secrets.IOS_TEAM_ID }}
-      IOS_PROFILE_NAME: ${{ secrets.IOS_PROFILE_NAME }}
     steps:
       - uses: actions/checkout@v4
 
@@ -321,86 +318,38 @@ jobs:
           channel: stable
           cache: true
 
-      - name: Prepare iOS platform
+      - name: Prepare iOS & Android platforms
         shell: bash
         run: |
           test -f pubspec.yaml || { echo "pubspec.yaml not found"; exit 1; }
-          if [ ! -d ios ]; then
-            flutter create --platforms=ios --project-name mak_booking --org ma.mak .
+          if [ ! -d ios ] || [ ! -d android ]; then
+            flutter create --platforms=ios,android --project-name mak_booking --org ma.mak .
           fi
-          if [ ! -d android ]; then
-            flutter create --platforms=android --project-name mak_booking --org ma.mak .
-          fi
-
-      - name: Verify iOS signing configuration
-        env:
-          IOS_TEAM_ID: ${{ secrets.IOS_TEAM_ID }}
-          IOS_PROFILE_NAME: ${{ secrets.IOS_PROFILE_NAME }}
-          IOS_P12_BASE64: ${{ secrets.IOS_P12_BASE64 }}
-          IOS_P12_PASSWORD: ${{ secrets.IOS_P12_PASSWORD }}
-          IOS_PROVISION_BASE64: ${{ secrets.IOS_PROVISION_BASE64 }}
-        run: |
-          test -n "$IOS_TEAM_ID" || { echo "::error::Missing IOS_TEAM_ID"; exit 1; }
-          test -n "$IOS_PROFILE_NAME" || { echo "::error::Missing IOS_PROFILE_NAME"; exit 1; }
-          test -n "$IOS_P12_BASE64" || { echo "::error::Missing IOS_P12_BASE64"; exit 1; }
-          test -n "$IOS_P12_PASSWORD" || { echo "::error::Missing IOS_P12_PASSWORD"; exit 1; }
-          test -n "$IOS_PROVISION_BASE64" || { echo "::error::Missing IOS_PROVISION_BASE64"; exit 1; }
-
-      - name: Import code signing certificate
-        uses: apple-actions/import-codesign-certs@v3
-        with:
-          p12-file-base64: ${{ secrets.IOS_P12_BASE64 }}
-          p12-password: ${{ secrets.IOS_P12_PASSWORD }}
-
-      - name: Install provisioning profile
-        env:
-          IOS_PROVISION_BASE64: ${{ secrets.IOS_PROVISION_BASE64 }}
-        run: |
-          mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
-          echo "$IOS_PROVISION_BASE64" | base64 --decode > "$HOME/Library/MobileDevice/Provisioning Profiles/app.mobileprovision"
-
-      - name: Create ExportOptions.plist
-        shell: bash
-        run: |
-          cat > ios/ExportOptions.plist <<EOF
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0">
-          <dict>
-            <key>method</key>
-            <string>app-store</string>
-            <key>teamID</key>
-            <string>${IOS_TEAM_ID}</string>
-            <key>signingStyle</key>
-            <string>manual</string>
-            <key>provisioningProfiles</key>
-            <dict>
-              <key>${IOS_BUNDLE_ID}</key>
-              <string>${IOS_PROFILE_NAME}</string>
-            </dict>
-          </dict>
-          </plist>
-          EOF
 
       - name: Get dependencies
         run: flutter pub get
 
-      - name: Generate app icons from logo
-        run: dart run flutter_launcher_icons
+      - name: Generate app icons
+        run: dart run flutter_launcher_icons || true
 
-      - name: Build IPA
+      - name: Build iOS without code signing
         run: |
-          flutter build ipa --release \
-            --export-options-plist=ios/ExportOptions.plist \
+          flutter build ios --release --no-codesign \
             --dart-define="SUPABASE_URL=$SUPABASE_URL" \
             --dart-define="SUPABASE_ANON_KEY=$SUPABASE_ANON_KEY"
-          mkdir -p dist
-          cp build/ios/ipa/*.ipa dist/MAK-Booking-ios.ipa
+
+      - name: Package unsigned IPA
+        run: |
+          cd build/ios/iphoneos
+          rm -rf Payload MAK-Booking-ios-unsigned.ipa
+          mkdir -p Payload
+          cp -r Runner.app Payload/
+          zip -rq MAK-Booking-ios-unsigned.ipa Payload
 
       - uses: actions/upload-artifact@v4
         with:
-          name: ios-ipa
-          path: dist/*.ipa
+          name: ios-ipa-unsigned
+          path: build/ios/iphoneos/MAK-Booking-ios-unsigned.ipa
 
   # ======================= WEB / PWA =======================
   web:
