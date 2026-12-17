@@ -238,7 +238,6 @@ jobs:
           if (-not $exe) { throw "No .exe found in $release" }
 
           # ---- إنشاء شهادة ناشر موقَّعة ذاتياً باسم M.A.K Company ----
-          # تنبيه: شهادة ذاتية التوقيع، تُظهر اسم الناشر لكنها لا تُسقط إنذار SmartScreen
           $cert = New-SelfSignedCertificate `
             -Type CodeSigningCert `
             -Subject "CN=M.A.K Company, O=M.A.K Company, C=MA" `
@@ -294,7 +293,6 @@ jobs:
           & $iscc installer.iss
           if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed" }
 
-          # توقيع المُثبِّت النهائي أيضاً
           if ($signtool) {
             & $signtool sign `
               /fd SHA256 /f "makcert.pfx" /p "MakTempSign2026!" `
@@ -307,10 +305,11 @@ jobs:
           name: windows-exe
           path: dist/*.exe
 
-  # ======================= iOS (IPA) =======================
+  # ======================= iOS (IPA) — اختياري، لا يوقف باقي النشر =======================
   ios:
     runs-on: macos-latest
     needs: validate
+    continue-on-error: true
     env:
       IOS_BUNDLE_ID: ${{ secrets.IOS_BUNDLE_ID || 'ma.mak.mak_booking' }}
       IOS_TEAM_ID: ${{ secrets.IOS_TEAM_ID }}
@@ -442,3 +441,19 @@ jobs:
         with:
           name: web-pwa
           path: dist/*.tar.gz
+
+  # ======================= PUBLISH =======================
+  release:
+    if: always() && needs.android.result == 'success' && needs.windows.result == 'success' && needs.web.result == 'success'
+    needs: [android, windows, ios, web]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: out/*
+          generate_release_notes: true
